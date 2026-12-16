@@ -55,6 +55,13 @@ pub struct ItemBase {
     pub desc: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseItem {
+    Fixed(&'static str),
+    OneOf(&'static [&'static str]),
+    Any,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Cost {
     pub quantity: i64,

@@ -2,10 +2,11 @@ use std::fmt;
 
 use ratadnd_types::character::inventory::{Inventory, InventoryEntry};
 use ratadnd_types::equipment::armor::{ArmorCategory, ArmorStats};
+use ratadnd_types::equipment::item::BaseItem;
 use ratadnd_types::equipment::item::{Item, ItemKind};
-use ratadnd_types::equipment::weapons::BaseWeapon;
 
 use crate::catalog::ItemCatalog;
+use crate::equipment::armor::{base_armor, base_armor_choices, resolve_armor};
 use crate::equipment::weapons::{base_weapon, base_weapon_choices};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,13 +99,13 @@ pub fn set_base_item(
     let item = items
         .get(index)
         .ok_or_else(|| InventoryError::UnknownItem(index.to_string()))?;
-    match base_weapon(item) {
-        None | Some(BaseWeapon::Fixed(_)) => {
+    match base_item(item) {
+        None | Some(BaseItem::Fixed(_)) => {
             return Err(InventoryError::NoBaseItemChoice(index.to_string()));
         }
         Some(_) => {}
     }
-    if !base_weapon_choices(item, items)
+    if !base_item_choices(item, items)
         .iter()
         .any(|choice| choice.base.index == base)
     {
@@ -117,6 +118,18 @@ pub fn set_base_item(
         entry.base_item = Some(base.to_string());
     }
     Ok(())
+}
+
+pub fn base_item(item: &Item) -> Option<BaseItem> {
+    base_weapon(item).or_else(|| base_armor(item))
+}
+
+pub fn base_item_choices<'a>(item: &Item, items: &'a ItemCatalog) -> Vec<&'a Item> {
+    if base_weapon(item).is_some() {
+        base_weapon_choices(item, items)
+    } else {
+        base_armor_choices(item, items)
+    }
 }
 
 pub fn is_equippable(item: &Item) -> bool {
@@ -227,12 +240,9 @@ pub fn equipped_armor<'a>(
     let mut body = None;
     let mut shield = None;
     for entry in inventory.entries.iter().filter(|e| e.equipped) {
-        let Some(item) = items.get(&entry.item) else {
-            continue;
-        };
-        match armor_slot(item) {
-            Some(ArmorSlot::Body) => body = item.armor(),
-            Some(ArmorSlot::Shield) => shield = item.armor(),
+        match resolve_armor(entry, items) {
+            Some(armor) if armor.armor_category == ArmorCategory::Shield => shield = Some(armor),
+            Some(armor) => body = Some(armor),
             None => {}
         }
     }
@@ -246,10 +256,16 @@ enum ArmorSlot {
 }
 
 fn armor_slot(item: &Item) -> Option<ArmorSlot> {
-    item.armor().map(|a| match a.armor_category {
-        ArmorCategory::Shield => ArmorSlot::Shield,
-        _ => ArmorSlot::Body,
-    })
+    if let Some(armor) = item.armor() {
+        return Some(match armor.armor_category {
+            ArmorCategory::Shield => ArmorSlot::Shield,
+            _ => ArmorSlot::Body,
+        });
+    }
+    match base_armor(item)? {
+        BaseItem::Fixed("shield") => Some(ArmorSlot::Shield),
+        _ => Some(ArmorSlot::Body),
+    }
 }
 
 #[cfg(test)]
@@ -476,5 +492,47 @@ mod tests {
                 "dagger-of-venom".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn choosing_a_base_armor() {
+        let items = catalog();
+        let mut inv = Inventory::default();
+        add_item(&mut inv, &items, "armor-1", 1).unwrap();
+        add_item(&mut inv, &items, "mithral-armor", 1).unwrap();
+        add_item(&mut inv, &items, "dwarven-plate", 1).unwrap();
+
+        set_base_item(&mut inv, &items, "armor-1", "leather-armor").unwrap();
+        assert_eq!(
+            set_base_item(&mut inv, &items, "armor-1", "shield"),
+            Err(InventoryError::InvalidBaseItem {
+                item: "armor-1".to_string(),
+                base: "shield".to_string()
+            })
+        );
+        assert!(set_base_item(&mut inv, &items, "mithral-armor", "leather-armor").is_err());
+        set_base_item(&mut inv, &items, "mithral-armor", "breastplate").unwrap();
+        assert_eq!(
+            set_base_item(&mut inv, &items, "dwarven-plate", "plate-armor"),
+            Err(InventoryError::NoBaseItemChoice(
+                "dwarven-plate".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn equipped_magic_armor_uses_its_base() {
+        let items = catalog();
+        let mut inv = Inventory::default();
+        add_item(&mut inv, &items, "armor-2", 1).unwrap();
+        add_item(&mut inv, &items, "animated-shield", 1).unwrap();
+        set_equipped(&mut inv, &items, "armor-2", true).unwrap();
+        set_equipped(&mut inv, &items, "animated-shield", true).unwrap();
+        let (body, shield) = equipped_armor(&inv, &items);
+        assert!(body.is_none());
+        assert_eq!(shield.unwrap().armor_class.base, 2);
+
+        set_base_item(&mut inv, &items, "armor-2", "half-plate-armor").unwrap();
+        assert_eq!(equipped_armor(&inv, &items).0.unwrap().armor_class.base, 15);
     }
 }

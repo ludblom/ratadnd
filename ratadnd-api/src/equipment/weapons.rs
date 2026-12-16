@@ -1,6 +1,5 @@
 use ratadnd_types::character::inventory::InventoryEntry;
-use ratadnd_types::equipment::item::Item;
-use ratadnd_types::equipment::weapons::BaseWeapon;
+use ratadnd_types::equipment::item::{BaseItem, Item};
 
 use crate::catalog::ItemCatalog;
 
@@ -24,26 +23,26 @@ const AXES_AND_SWORDS: &[&str] = &[
     "shortsword",
 ];
 
-pub fn base_weapon(item: &Item) -> Option<BaseWeapon> {
+pub fn base_weapon(item: &Item) -> Option<BaseItem> {
     let magic = item.magic()?;
     match magic.equipment_category.index.as_str() {
-        "staff" => return Some(BaseWeapon::Fixed("quarterstaff")),
+        "staff" => return Some(BaseItem::Fixed("quarterstaff")),
         "weapon" => {}
         _ => return None,
     }
     Some(match item.base.index.as_str() {
-        "dagger-of-venom" => BaseWeapon::Fixed("dagger"),
-        "dwarven-thrower" => BaseWeapon::Fixed("warhammer"),
-        "hammer-of-thunderbolts" => BaseWeapon::Fixed("maul"),
-        "javelin-of-lightning" => BaseWeapon::Fixed("javelin"),
-        "mace-of-disruption" | "mace-of-smiting" | "mace-of-terror" => BaseWeapon::Fixed("mace"),
-        "oathbow" => BaseWeapon::Fixed("longbow"),
-        "scimitar-of-speed" => BaseWeapon::Fixed("scimitar"),
-        "sun-blade" => BaseWeapon::Fixed("longsword"),
-        "trident-of-fish-command" => BaseWeapon::Fixed("trident"),
-        "berserker-axe" => BaseWeapon::OneOf(AXES),
-        "giant-slayer" => BaseWeapon::OneOf(AXES_AND_SWORDS),
-        "sword-of-sharpness" | "vorpal-sword" => BaseWeapon::OneOf(SLASHING_SWORDS),
+        "dagger-of-venom" => BaseItem::Fixed("dagger"),
+        "dwarven-thrower" => BaseItem::Fixed("warhammer"),
+        "hammer-of-thunderbolts" => BaseItem::Fixed("maul"),
+        "javelin-of-lightning" => BaseItem::Fixed("javelin"),
+        "mace-of-disruption" | "mace-of-smiting" | "mace-of-terror" => BaseItem::Fixed("mace"),
+        "oathbow" => BaseItem::Fixed("longbow"),
+        "scimitar-of-speed" => BaseItem::Fixed("scimitar"),
+        "sun-blade" => BaseItem::Fixed("longsword"),
+        "trident-of-fish-command" => BaseItem::Fixed("trident"),
+        "berserker-axe" => BaseItem::OneOf(AXES),
+        "giant-slayer" => BaseItem::OneOf(AXES_AND_SWORDS),
+        "sword-of-sharpness" | "vorpal-sword" => BaseItem::OneOf(SLASHING_SWORDS),
         "dancing-sword"
         | "defender"
         | "dragon-slayer"
@@ -53,17 +52,17 @@ pub fn base_weapon(item: &Item) -> Option<BaseWeapon> {
         | "luck-blade"
         | "nine-lives-stealer"
         | "sword-of-life-stealing"
-        | "sword-of-wounding" => BaseWeapon::OneOf(SWORDS),
-        _ => BaseWeapon::Any,
+        | "sword-of-wounding" => BaseItem::OneOf(SWORDS),
+        _ => BaseItem::Any,
     })
 }
 
 pub fn base_weapon_choices<'a>(item: &Item, items: &'a ItemCatalog) -> Vec<&'a Item> {
     let mut choices: Vec<&Item> = match base_weapon(item) {
         None => Vec::new(),
-        Some(BaseWeapon::Fixed(index)) => items.get(index).into_iter().collect(),
-        Some(BaseWeapon::OneOf(indexes)) => indexes.iter().filter_map(|i| items.get(i)).collect(),
-        Some(BaseWeapon::Any) => items.all().filter(|i| i.weapon().is_some()).collect(),
+        Some(BaseItem::Fixed(index)) => items.get(index).into_iter().collect(),
+        Some(BaseItem::OneOf(indexes)) => indexes.iter().filter_map(|i| items.get(i)).collect(),
+        Some(BaseItem::Any) => items.all().filter(|i| i.weapon().is_some()).collect(),
     };
     choices.sort_by(|a, b| a.base.name.cmp(&b.base.name));
     choices
@@ -94,7 +93,7 @@ pub fn resolve_weapon<'a>(
     };
     match base_weapon(item) {
         None => Err(WeaponError::NotAWeapon(index.clone())),
-        Some(BaseWeapon::Fixed(base)) => items.get(base).ok_or_else(|| invalid(base)),
+        Some(BaseItem::Fixed(base)) => items.get(base).ok_or_else(|| invalid(base)),
         Some(_) => {
             let base = entry
                 .base_item
@@ -215,7 +214,7 @@ mod tests {
             }
         }
         for item in items.all() {
-            if let Some(BaseWeapon::Fixed(index)) = base_weapon(item) {
+            if let Some(BaseItem::Fixed(index)) = base_weapon(item) {
                 assert!(items.get(index).and_then(Item::weapon).is_some(), "{index}");
             }
         }

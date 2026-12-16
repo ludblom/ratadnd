@@ -4,6 +4,7 @@ use ratadnd_types::equipment::magic_items::ItemBonuses;
 
 use crate::catalog::ItemCatalog;
 use crate::character::inventory::{equipped_armor, is_active};
+use crate::equipment::armor::{magic_armor_bonus, resolve_armor};
 
 pub fn item_bonuses(inventory: &Inventory, items: &ItemCatalog) -> ItemBonuses {
     let (body, shield) = equipped_armor(inventory, items);
@@ -18,6 +19,9 @@ pub fn item_bonuses(inventory: &Inventory, items: &ItemCatalog) -> ItemBonuses {
                 bonuses.saving_throws += 1;
             }
             "ioun-stone-of-protection" => bonuses.armor_class += 1,
+            "armor-1" | "armor-2" | "armor-3" if resolve_armor(entry, items).is_some() => {
+                bonuses.armor_class += magic_armor_bonus(&entry.item);
+            }
             _ => {}
         }
     }

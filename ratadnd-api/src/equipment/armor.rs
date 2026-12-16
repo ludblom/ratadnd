@@ -1,8 +1,98 @@
 use ratadnd_types::character::ability::{Ability, AbilityScores};
-use ratadnd_types::equipment::armor::ArmorStats;
+use ratadnd_types::character::inventory::InventoryEntry;
 use ratadnd_types::equipment::armor::UnarmoredDefense;
+use ratadnd_types::equipment::armor::{ArmorCategory, ArmorStats};
+use ratadnd_types::equipment::item::{BaseItem, Item};
 
+use crate::catalog::ItemCatalog;
 use crate::character::ability::ability_modifier;
+
+const MEDIUM_HEAVY: &[&str] = &[
+    "hide-armor",
+    "chain-shirt",
+    "scale-mail",
+    "breastplate",
+    "half-plate-armor",
+    "ring-mail",
+    "chain-mail",
+    "splint-armor",
+    "plate-armor",
+];
+const MEDIUM_HEAVY_NOT_HIDE: &[&str] = &[
+    "chain-shirt",
+    "scale-mail",
+    "breastplate",
+    "half-plate-armor",
+    "ring-mail",
+    "chain-mail",
+    "splint-armor",
+    "plate-armor",
+];
+
+pub fn base_armor(item: &Item) -> Option<BaseItem> {
+    let magic = item.magic()?;
+    if magic.equipment_category.index != "armor" {
+        return None;
+    }
+    Some(match item.base.index.as_str() {
+        "armor-of-invulnerability"
+        | "armor-of-vulnerability"
+        | "demon-armor"
+        | "dwarven-plate"
+        | "plate-armor-of-etherealness" => BaseItem::Fixed("plate-armor"),
+        "elven-chain" => BaseItem::Fixed("chain-shirt"),
+        "glamoured-studded-leather-armor" => BaseItem::Fixed("studded-leather-armor"),
+        "animated-shield"
+        | "arrow-catching-shield"
+        | "shield-of-missile-attraction"
+        | "spellguard-shield" => BaseItem::Fixed("shield"),
+        index if index.starts_with("dragon-scale-mail") => BaseItem::Fixed("scale-mail"),
+        "adamantine-armor" => BaseItem::OneOf(MEDIUM_HEAVY_NOT_HIDE),
+        "mithral-armor" => BaseItem::OneOf(MEDIUM_HEAVY),
+        _ => BaseItem::Any,
+    })
+}
+
+pub fn base_armor_choices<'a>(item: &Item, items: &'a ItemCatalog) -> Vec<&'a Item> {
+    let mut choices: Vec<&Item> = match base_armor(item) {
+        None => Vec::new(),
+        Some(BaseItem::Fixed(index)) => items.get(index).into_iter().collect(),
+        Some(BaseItem::OneOf(indexes)) => indexes.iter().filter_map(|i| items.get(i)).collect(),
+        Some(BaseItem::Any) => items
+            .all()
+            .filter(|i| {
+                i.armor()
+                    .is_some_and(|a| a.armor_category != ArmorCategory::Shield)
+            })
+            .collect(),
+    };
+    choices.sort_by(|a, b| a.base.name.cmp(&b.base.name));
+    choices
+}
+
+pub fn resolve_armor<'a>(entry: &InventoryEntry, items: &'a ItemCatalog) -> Option<&'a ArmorStats> {
+    let item = items.get(&entry.item)?;
+    if let Some(armor) = item.armor() {
+        return Some(armor);
+    }
+    let base = match base_armor(item)? {
+        BaseItem::Fixed(base) => base,
+        _ => entry.base_item.as_deref()?,
+    };
+    base_armor_choices(item, items)
+        .into_iter()
+        .find(|choice| choice.base.index == base)?
+        .armor()
+}
+
+pub fn magic_armor_bonus(index: &str) -> i64 {
+    match index {
+        "armor-1" => 1,
+        "armor-2" => 2,
+        "armor-3" => 3,
+        _ => 0,
+    }
+}
 
 pub fn armor_class(body: Option<&ArmorStats>, shield: Option<&ArmorStats>, dex_mod: i64) -> i64 {
     let body_ac = match body {

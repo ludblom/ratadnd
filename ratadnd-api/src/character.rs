@@ -191,7 +191,7 @@ pub fn walking_speed(
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
-    use crate::character::inventory::{add_item, set_attuned, set_equipped};
+    use crate::character::inventory::{add_item, set_attuned, set_base_item, set_equipped};
     use ratadnd_types::character::background::{BackgroundSelection, CustomBackground};
     use ratadnd_types::character::class::ClassSelection;
     use ratadnd_types::character::race::RaceSelection;
@@ -295,6 +295,33 @@ mod tests {
             armor_class(&thorin, &catalog.items, &catalog.classes, &scores),
             18
         );
+    }
+
+    #[test]
+    fn magic_armor_uses_its_base_armor_and_bonus() {
+        let catalog = Catalog::load().unwrap();
+        let mut fighter = character("dwarf", None, 15);
+        let scores = fighter.base_scores;
+        let ac = |c: &Character| armor_class(c, &catalog.items, &catalog.classes, &scores);
+
+        wear(&mut fighter, &catalog.items, "armor-1");
+        assert_eq!(ac(&fighter), 11);
+
+        set_base_item(
+            &mut fighter.inventory,
+            &catalog.items,
+            "armor-1",
+            "chain-mail",
+        )
+        .unwrap();
+        assert_eq!(ac(&fighter), 17);
+
+        wear(&mut fighter, &catalog.items, "shield");
+        assert_eq!(ac(&fighter), 19);
+
+        wear(&mut fighter, &catalog.items, "elven-chain");
+        assert!(!fighter.inventory.get("armor-1").unwrap().equipped);
+        assert_eq!(ac(&fighter), 13 + 1 + 2);
     }
 
     #[test]

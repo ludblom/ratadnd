@@ -1,16 +1,16 @@
 use ratadnd_api::catalog::ItemCatalog;
 use ratadnd_api::character::inventory::{
-    add_item, attuned_items, is_active, is_equippable, remove_item, requires_attunement,
-    set_attuned, set_base_item, set_equipped, total_weight, InventoryError, MAX_ATTUNED,
+    add_item, attuned_items, base_item, base_item_choices, is_active, is_equippable, remove_item,
+    requires_attunement, set_attuned, set_base_item, set_equipped, total_weight, InventoryError,
+    MAX_ATTUNED,
 };
-use ratadnd_api::equipment::weapons::{base_weapon, base_weapon_choices};
+use ratadnd_api::equipment::armor::base_armor;
 use ratadnd_types::character::inventory::{Inventory, InventoryEntry};
 use ratadnd_types::character::money::{CoinUnit, Wallet};
 use ratadnd_types::equipment::armor::{ArmorCategory, ArmorStats};
 use ratadnd_types::equipment::item::Cost;
-use ratadnd_types::equipment::item::{Item, ItemKind};
+use ratadnd_types::equipment::item::{BaseItem, Item, ItemKind};
 use ratadnd_types::equipment::magic_items::{MagicItemStats, RarityLevel};
-use ratadnd_types::equipment::weapons::BaseWeapon;
 use ratadnd_types::equipment::weapons::{WeaponCategory, WeaponRange, WeaponStats};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{prelude::*, style::palette::tailwind, widgets::*};
@@ -19,20 +19,20 @@ use crate::confirm::{answer, render_confirm, Answer};
 use crate::message::TimedMessage;
 
 const HELP: &str =
-    "j/k move · e equip · t attune · +/- qty · d remove · a add · : command · h/l tabs · q quit";
+    "j/k move · e equip · t attune · b base · +/- qty · d remove · a add · : command · h/l tabs · q quit";
 const POPUP_HELP: &str = "type to search · ↑/↓ move · Enter add · Esc close";
 const BASE_POPUP_HELP: &str = "j/k move · Enter choose · Esc close";
 
 pub struct InventoryTab {
     table_state: TableState,
     popup: Option<AddItemPopup>,
-    base_popup: Option<BaseWeaponPopup>,
+    base_popup: Option<BaseItemPopup>,
     pub(crate) message: TimedMessage,
     /// The item waiting for "Are you sure? y/N" before it is removed.
     confirm_remove: Option<String>,
 }
 
-struct BaseWeaponPopup {
+struct BaseItemPopup {
     item: String,
     choices: Vec<String>,
     table_state: TableState,
@@ -164,16 +164,16 @@ impl InventoryTab {
             return;
         };
         let name = &item.base.name;
-        match base_weapon(item) {
+        match base_item(item) {
             None => self
                 .message
-                .show(format!("{name} has no base weapon to choose")),
-            Some(BaseWeapon::Fixed(base)) => {
+                .show(format!("{name} has no base item to choose")),
+            Some(BaseItem::Fixed(base)) => {
                 self.message
                     .show(format!("{name} is always a {}", item_name(items, base)));
             }
             Some(_) => {
-                let choices: Vec<String> = base_weapon_choices(item, items)
+                let choices: Vec<String> = base_item_choices(item, items)
                     .iter()
                     .map(|choice| choice.base.index.clone())
                     .collect();
@@ -181,7 +181,7 @@ impl InventoryTab {
                     .base_item
                     .as_ref()
                     .and_then(|base| choices.iter().position(|c| c == base));
-                self.base_popup = Some(BaseWeaponPopup {
+                self.base_popup = Some(BaseItemPopup {
                     item: entry.item.clone(),
                     choices,
                     table_state: TableState::default().with_selected(current.or(Some(0))),
@@ -192,7 +192,7 @@ impl InventoryTab {
 
     fn handle_base_popup_key(
         &mut self,
-        popup: &mut BaseWeaponPopup,
+        popup: &mut BaseItemPopup,
         key: KeyEvent,
         items: &ItemCatalog,
         inventory: &mut Inventory,
@@ -514,30 +514,38 @@ impl AddItemPopup {
     }
 }
 
-impl BaseWeaponPopup {
+impl BaseItemPopup {
     fn render(&mut self, area: Rect, buf: &mut Buffer, items: &ItemCatalog) {
         use Constraint::*;
         let area = centered(area, 50, 70);
         Clear.render(area, buf);
 
-        let block = tab_block(&format!(" Base weapon: {} ", item_name(items, &self.item)));
+        let block = tab_block(&format!(
+            " {}: {} ",
+            base_label(items, &self.item),
+            item_name(items, &self.item)
+        ));
         let inner = block.inner(area);
         block.render(area, buf);
         let [list_area, help_area] = Layout::vertical([Min(0), Length(1)]).areas(inner);
 
         let rows = self.choices.iter().filter_map(|index| {
             let item = items.get(index)?;
-            let damage = item
-                .weapon()
-                .and_then(|w| w.damage.as_ref())
-                .map(|d| format!("{} {}", d.damage_dice, d.damage_type.name.to_lowercase()))
-                .unwrap_or_default();
+            let stats = match (item.weapon(), item.armor()) {
+                (Some(weapon), _) => weapon
+                    .damage
+                    .as_ref()
+                    .map(|d| format!("{} {}", d.damage_dice, d.damage_type.name.to_lowercase()))
+                    .unwrap_or_default(),
+                (_, Some(armor)) => format!("AC {}", armor_class_text(armor)),
+                _ => String::new(),
+            };
             Some(Row::new([
                 Cell::from(item.base.name.as_str()),
-                Cell::from(damage).dim(),
+                Cell::from(stats).dim(),
             ]))
         });
-        let table = Table::new(rows, [Fill(1), Length(18)])
+        let table = Table::new(rows, [Fill(1), Length(30)])
             .row_highlight_style(Style::new().reversed())
             .highlight_symbol("> ");
         StatefulWidget::render(table, list_area, buf, &mut self.table_state);
@@ -619,23 +627,32 @@ fn armor_lines(lines: &mut Vec<Line<'_>>, armor: &ArmorStats) {
         ArmorCategory::Shield => "Shield",
     };
     lines.push(Line::from(category).italic());
-
-    let ac = &armor.armor_class;
-    let ac_text = if armor.armor_category == ArmorCategory::Shield {
-        format!("+{}", ac.base)
-    } else {
-        match (ac.dex_bonus, ac.max_bonus) {
-            (false, _) => ac.base.to_string(),
-            (true, None) => format!("{} + Dex modifier", ac.base),
-            (true, Some(max)) => format!("{} + Dex modifier (max {max})", ac.base),
-        }
-    };
-    lines.push(stat_line("Armor Class", ac_text));
+    lines.push(stat_line("Armor Class", armor_class_text(armor)));
     if armor.str_minimum > 0 {
         lines.push(stat_line("Strength", armor.str_minimum.to_string()));
     }
     if armor.stealth_disadvantage {
         lines.push(stat_line("Stealth", "Disadvantage".to_string()));
+    }
+}
+
+fn armor_class_text(armor: &ArmorStats) -> String {
+    let ac = &armor.armor_class;
+    if armor.armor_category == ArmorCategory::Shield {
+        return format!("+{}", ac.base);
+    }
+    match (ac.dex_bonus, ac.max_bonus) {
+        (false, _) => ac.base.to_string(),
+        (true, None) => format!("{} + Dex modifier", ac.base),
+        (true, Some(max)) => format!("{} + Dex modifier (max {max})", ac.base),
+    }
+}
+
+fn base_label(items: &ItemCatalog, index: &str) -> &'static str {
+    if items.get(index).and_then(base_armor).is_some() {
+        "Base armor"
+    } else {
+        "Base weapon"
     }
 }
 
@@ -706,16 +723,16 @@ fn magic_lines(
         lines.push(stat_line("Attunement", attunement.to_string()));
     }
     if let Some(item) = items.get(&entry.item) {
-        let base = match base_weapon(item) {
+        let base = match base_item(item) {
             None => None,
-            Some(BaseWeapon::Fixed(base)) => Some(item_name(items, base)),
+            Some(BaseItem::Fixed(base)) => Some(item_name(items, base)),
             Some(_) => Some(match &entry.base_item {
                 Some(base) => format!("{} (b to change)", item_name(items, base)),
                 None => "not chosen, press b".to_string(),
             }),
         };
         if let Some(base) = base {
-            lines.push(stat_line("Base weapon", base));
+            lines.push(stat_line(base_label(items, &entry.item), base));
         }
     }
     if !items.get(&entry.item).is_some_and(is_equippable) {
