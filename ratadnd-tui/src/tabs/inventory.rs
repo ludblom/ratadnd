@@ -1,8 +1,8 @@
 use ratadnd_api::catalog::ItemCatalog;
 use ratadnd_api::character::inventory::{
-    add_item, attuned_items, base_item, base_item_choices, is_active, is_equippable, remove_item,
-    requires_attunement, set_attuned, set_base_item, set_equipped, total_weight, InventoryError,
-    MAX_ATTUNED,
+    add_custom_item, add_item, attuned_items, base_item, base_item_choices, is_active,
+    is_equippable, item_base, remove_item, requires_attunement, set_attuned, set_base_item,
+    set_equipped, total_weight, InventoryError, MAX_ATTUNED,
 };
 use ratadnd_api::equipment::armor::base_armor;
 use ratadnd_types::character::inventory::{Inventory, InventoryEntry};
@@ -19,14 +19,22 @@ use crate::confirm::{answer, render_confirm, Answer};
 use crate::message::TimedMessage;
 
 const HELP: &str =
-    "j/k move · e equip · t attune · b base · +/- qty · d remove · a add · : command · h/l tabs · q quit";
+    "j/k move · e equip · t attune · b base · +/- qty · d remove · a add · c custom · : command · h/l tabs · q quit";
 const POPUP_HELP: &str = "type to search · ↑/↓ move · Enter add · Esc close";
 const BASE_POPUP_HELP: &str = "j/k move · Enter choose · Esc close";
+const CUSTOM_POPUP_HELP: &str = "Tab/↓ next · Shift+Tab/↑ previous · Enter save · Esc cancel";
+const CUSTOM_FIELDS: [(&str, &str); 4] = [
+    ("Name", " (required)"),
+    ("Description", ""),
+    ("Cost", " (e.g. 5 gp)"),
+    ("Weight", " (lb)"),
+];
 
 pub struct InventoryTab {
     table_state: TableState,
     popup: Option<AddItemPopup>,
     base_popup: Option<BaseItemPopup>,
+    custom_popup: Option<CustomItemPopup>,
     pub(crate) message: TimedMessage,
     /// The item waiting for "Are you sure? y/N" before it is removed.
     confirm_remove: Option<String>,
@@ -36,6 +44,13 @@ struct BaseItemPopup {
     item: String,
     choices: Vec<String>,
     table_state: TableState,
+}
+
+#[derive(Default)]
+struct CustomItemPopup {
+    fields: [String; 4],
+    focused: usize,
+    error: Option<String>,
 }
 
 struct AddItemPopup {
@@ -55,6 +70,7 @@ impl InventoryTab {
             table_state: TableState::default().with_selected(selected),
             popup: None,
             base_popup: None,
+            custom_popup: None,
             message: TimedMessage::default(),
             confirm_remove: None,
         }
@@ -92,6 +108,13 @@ impl InventoryTab {
             return true;
         }
 
+        if let Some(mut popup) = self.custom_popup.take() {
+            if self.handle_custom_popup_key(&mut popup, key, items, inventory) {
+                self.custom_popup = Some(popup);
+            }
+            return true;
+        }
+
         use KeyCode::*;
         match key.code {
             Char('j') | Down => self.move_selection(inventory, 1),
@@ -104,6 +127,7 @@ impl InventoryTab {
                 self.confirm_remove = self.selected_entry(inventory).map(|e| e.item.clone());
             }
             Char('b') => self.open_base_popup(items, inventory),
+            Char('c') => self.custom_popup = Some(CustomItemPopup::default()),
             Char('a') => {
                 let mut popup = AddItemPopup {
                     query: String::new(),
@@ -134,9 +158,9 @@ impl InventoryTab {
                             let row = inventory.entries.iter().position(|e| e.item == index);
                             self.table_state.select(row);
                             self.message
-                                .show(format!("Added {}", item_name(items, index)));
+                                .show(format!("Added {}", item_name(items, inventory, index)));
                         }
-                        Err(e) => self.message.show(error_message(items, &e)),
+                        Err(e) => self.message.show(error_message(items, inventory, &e)),
                     }
                 }
                 return false;
@@ -156,6 +180,41 @@ impl InventoryTab {
         true
     }
 
+    fn handle_custom_popup_key(
+        &mut self,
+        popup: &mut CustomItemPopup,
+        key: KeyEvent,
+        items: &ItemCatalog,
+        inventory: &mut Inventory,
+    ) -> bool {
+        let field_count = popup.fields.len();
+        match key.code {
+            KeyCode::Esc => return false,
+            KeyCode::Tab | KeyCode::Down => popup.focused = (popup.focused + 1) % field_count,
+            KeyCode::BackTab | KeyCode::Up => {
+                popup.focused = (popup.focused + field_count - 1) % field_count;
+            }
+            KeyCode::Backspace => {
+                popup.fields[popup.focused].pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                popup.fields[popup.focused].push(c);
+            }
+            KeyCode::Enter => match popup.save(inventory) {
+                Ok(index) => {
+                    let row = inventory.entries.iter().position(|e| e.item == index);
+                    self.table_state.select(row);
+                    self.message
+                        .show(format!("Added {}", item_name(items, inventory, &index)));
+                    return false;
+                }
+                Err(error) => popup.error = Some(error),
+            },
+            _ => {}
+        }
+        true
+    }
+
     fn open_base_popup(&mut self, items: &ItemCatalog, inventory: &Inventory) {
         let Some(entry) = self.selected_entry(inventory) else {
             return;
@@ -169,8 +228,10 @@ impl InventoryTab {
                 .message
                 .show(format!("{name} has no base item to choose")),
             Some(BaseItem::Fixed(base)) => {
-                self.message
-                    .show(format!("{name} is always a {}", item_name(items, base)));
+                self.message.show(format!(
+                    "{name} is always a {}",
+                    item_name(items, inventory, base)
+                ));
             }
             Some(_) => {
                 let choices: Vec<String> = base_item_choices(item, items)
@@ -209,10 +270,10 @@ impl InventoryTab {
                         .show(match set_base_item(inventory, items, &popup.item, base) {
                             Ok(()) => format!(
                                 "{} is now a {}",
-                                item_name(items, &popup.item),
-                                item_name(items, base)
+                                item_name(items, inventory, &popup.item),
+                                item_name(items, inventory, base)
                             ),
-                            Err(e) => error_message(items, &e),
+                            Err(e) => error_message(items, inventory, &e),
                         });
                 }
                 return false;
@@ -270,7 +331,7 @@ impl InventoryTab {
         };
         let (index, equipped) = (entry.item.clone(), entry.equipped);
         if let Err(e) = set_equipped(inventory, items, &index, !equipped) {
-            self.message.show(error_message(items, &e));
+            self.message.show(error_message(items, inventory, &e));
         }
     }
 
@@ -279,13 +340,13 @@ impl InventoryTab {
             return;
         };
         let (index, attuned, equipped) = (entry.item.clone(), entry.attuned, entry.equipped);
-        let name = item_name(items, &index);
+        let name = item_name(items, inventory, &index);
         self.message
             .show(match set_attuned(inventory, items, &index, !attuned) {
                 Ok(()) if attuned => format!("No longer attuned to {name}"),
                 Ok(()) if equipped => format!("Attuned to {name}"),
                 Ok(()) => format!("Attuned to {name}, equip it (e) to use it"),
-                Err(e) => error_message(items, &e),
+                Err(e) => error_message(items, inventory, &e),
             });
     }
 
@@ -300,7 +361,7 @@ impl InventoryTab {
             remove_item(inventory, &index, 1)
         };
         if let Err(e) = result {
-            self.message.show(error_message(items, &e));
+            self.message.show(error_message(items, inventory, &e));
         }
         self.clamp_selection(inventory);
     }
@@ -309,11 +370,10 @@ impl InventoryTab {
         let Some(entry) = inventory.entries.iter().find(|e| e.item == index) else {
             return;
         };
+        let name = item_name(items, inventory, index);
         match remove_item(inventory, index, entry.quantity) {
-            Ok(()) => self
-                .message
-                .show(format!("Removed {}", item_name(items, index))),
-            Err(e) => self.message.show(error_message(items, &e)),
+            Ok(()) => self.message.show(format!("Removed {name}")),
+            Err(e) => self.message.show(error_message(items, inventory, &e)),
         }
         self.clamp_selection(inventory);
     }
@@ -340,7 +400,7 @@ impl InventoryTab {
         let attuned = attuned_items(inventory);
         let attuned_names: Vec<String> = attuned
             .iter()
-            .map(|entry| item_name(items, &entry.item))
+            .map(|entry| item_name(items, inventory, &entry.item))
             .collect();
         Line::from(vec![
             format!(
@@ -366,16 +426,19 @@ impl InventoryTab {
         }
 
         let selected = self.selected_entry(inventory);
-        render_details(details_area, buf, items, selected);
+        render_details(details_area, buf, items, inventory, selected);
 
         if let Some(popup) = &mut self.popup {
             popup.render(area, buf, items);
         }
         if let Some(popup) = &mut self.base_popup {
-            popup.render(area, buf, items);
+            popup.render(area, buf, items, inventory);
+        }
+        if let Some(popup) = &self.custom_popup {
+            popup.render(area, buf);
         }
         if let Some(index) = &self.confirm_remove {
-            let title = format!(" Remove {} ", item_name(items, index));
+            let title = format!(" Remove {} ", item_name(items, inventory, index));
             render_confirm(&title, "Are you sure? y/N", area, buf);
         }
     }
@@ -394,6 +457,7 @@ impl InventoryTab {
 
         let rows = inventory.entries.iter().map(|entry| {
             let item = items.get(&entry.item);
+            let base = item_base(inventory, items, &entry.item);
             let equipped = match item {
                 _ if entry.equipped => "[x]",
                 Some(item) if is_equippable(item) => "[ ]",
@@ -407,11 +471,11 @@ impl InventoryTab {
             Row::new([
                 Cell::from(equipped),
                 Cell::from(attuned),
-                Cell::from(item_name(items, &entry.item)),
+                Cell::from(item_name(items, inventory, &entry.item)),
                 Cell::from(Line::from(entry.quantity.to_string()).alignment(Alignment::Right)),
                 Cell::from(
                     Line::from(
-                        item.and_then(|i| i.base.weight)
+                        base.and_then(|b| b.weight)
                             .map(format_weight)
                             .unwrap_or_else(|| "–".to_string()),
                     )
@@ -419,7 +483,7 @@ impl InventoryTab {
                 ),
                 Cell::from(
                     Line::from(
-                        item.and_then(|i| i.base.cost)
+                        base.and_then(|b| b.cost)
                             .map(format_cost)
                             .unwrap_or_else(|| "–".to_string()),
                     )
@@ -514,8 +578,57 @@ impl AddItemPopup {
     }
 }
 
+impl CustomItemPopup {
+    fn save(&self, inventory: &mut Inventory) -> Result<String, String> {
+        let [name, desc, cost, weight] = &self.fields;
+        let cost = parse_cost(cost)?;
+        let weight = parse_weight(weight)?;
+        add_custom_item(inventory, name, desc, cost, weight).map_err(|e| e.to_string())
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        use Constraint::*;
+        let width = (area.width / 2).max(64).min(area.width);
+        let height = 15.min(area.height);
+        let [_, area, _] = Layout::vertical([Fill(1), Length(height), Fill(1)]).areas(area);
+        let [_, area, _] = Layout::horizontal([Fill(1), Length(width), Fill(1)]).areas(area);
+        Clear.render(area, buf);
+
+        let block = tab_block(" Add custom item ");
+        let inner = block.inner(area);
+        block.render(area, buf);
+        let [form_area, error_area, help_area] =
+            Layout::vertical([Min(0), Length(1), Length(1)]).areas(inner);
+
+        let mut lines = Vec::new();
+        for (i, ((label, hint), value)) in CUSTOM_FIELDS.iter().zip(&self.fields).enumerate() {
+            if i > 0 {
+                lines.push(Line::default());
+            }
+            let focused = i == self.focused;
+            lines.push(Line::from(vec![label.bold(), hint.dim()]));
+            lines.push(Line::from(vec![
+                if focused { "> " } else { "  " }.into(),
+                value.as_str().into(),
+                if focused {
+                    "_".slow_blink()
+                } else {
+                    Span::default()
+                },
+            ]));
+        }
+        Paragraph::new(lines).render(form_area, buf);
+        if let Some(error) = &self.error {
+            Line::from(error.as_str())
+                .fg(tailwind::RED.c400)
+                .render(error_area, buf);
+        }
+        Line::from(CUSTOM_POPUP_HELP).dim().render(help_area, buf);
+    }
+}
+
 impl BaseItemPopup {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, items: &ItemCatalog) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, items: &ItemCatalog, inventory: &Inventory) {
         use Constraint::*;
         let area = centered(area, 50, 70);
         Clear.render(area, buf);
@@ -523,7 +636,7 @@ impl BaseItemPopup {
         let block = tab_block(&format!(
             " {}: {} ",
             base_label(items, &self.item),
-            item_name(items, &self.item)
+            item_name(items, inventory, &self.item)
         ));
         let inner = block.inner(area);
         block.render(area, buf);
@@ -557,6 +670,7 @@ fn render_details(
     area: Rect,
     buf: &mut Buffer,
     items: &ItemCatalog,
+    inventory: &Inventory,
     selected: Option<&InventoryEntry>,
 ) {
     let Some(entry) = selected else {
@@ -566,7 +680,7 @@ fn render_details(
         return;
     };
     let index = entry.item.as_str();
-    let Some(item) = items.get(index) else {
+    let Some(base) = item_base(inventory, items, index) else {
         Paragraph::new(format!("'{index}' is not in the item catalog."))
             .block(tab_block(" Unknown item "))
             .render(area, buf);
@@ -574,30 +688,29 @@ fn render_details(
     };
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    let mut desc: &[String] = &item.base.desc;
+    let mut desc: &[String] = &base.desc;
 
-    match &item.kind {
-        ItemKind::Armor(armor) => armor_lines(&mut lines, armor),
-        ItemKind::Weapon(weapon) => weapon_lines(&mut lines, weapon),
-        ItemKind::Magic(magic) => {
+    match items.get(index).map(|item| &item.kind) {
+        Some(ItemKind::Armor(armor)) => armor_lines(&mut lines, armor),
+        Some(ItemKind::Weapon(weapon)) => weapon_lines(&mut lines, weapon),
+        Some(ItemKind::Magic(magic)) => {
             // The first line of a magic item's description is its summary,
             // e.g. "Ring, rare (requires attunement)".
-            if let Some((summary, rest)) = item.base.desc.split_first() {
+            if let Some((summary, rest)) = base.desc.split_first() {
                 lines.push(Line::from(summary.as_str()).italic());
                 desc = rest;
             }
-            magic_lines(&mut lines, magic, entry, items);
+            magic_lines(&mut lines, magic, entry, items, inventory);
         }
-        ItemKind::Other => {}
+        Some(ItemKind::Other) => {}
+        None => lines.push(Line::from("Custom item").italic()),
     }
 
-    let weight = item
-        .base
+    let weight = base
         .weight
         .map(format_weight)
         .unwrap_or_else(|| "–".to_string());
-    let cost = item
-        .base
+    let cost = base
         .cost
         .map(format_cost)
         .unwrap_or_else(|| "–".to_string());
@@ -615,7 +728,7 @@ fn render_details(
 
     Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .block(tab_block(&format!(" {} ", item.base.name)))
+        .block(tab_block(&format!(" {} ", base.name)))
         .render(area, buf);
 }
 
@@ -703,6 +816,7 @@ fn magic_lines(
     magic: &MagicItemStats,
     entry: &InventoryEntry,
     items: &ItemCatalog,
+    inventory: &Inventory,
 ) {
     let rarity = match magic.rarity.name {
         RarityLevel::Common => "Common",
@@ -725,9 +839,9 @@ fn magic_lines(
     if let Some(item) = items.get(&entry.item) {
         let base = match base_item(item) {
             None => None,
-            Some(BaseItem::Fixed(base)) => Some(item_name(items, base)),
+            Some(BaseItem::Fixed(base)) => Some(item_name(items, inventory, base)),
             Some(_) => Some(match &entry.base_item {
-                Some(base) => format!("{} (b to change)", item_name(items, base)),
+                Some(base) => format!("{} (b to change)", item_name(items, inventory, base)),
                 None => "not chosen, press b".to_string(),
             }),
         };
@@ -776,20 +890,22 @@ pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     center
 }
 
-fn item_name(items: &ItemCatalog, index: &str) -> String {
-    items
-        .get(index)
-        .map(|item| item.base.name.clone())
+fn item_name(items: &ItemCatalog, inventory: &Inventory, index: &str) -> String {
+    item_base(inventory, items, index)
+        .map(|base| base.name.clone())
         .unwrap_or_else(|| format!("Unknown item: {index}"))
 }
 
-fn error_message(items: &ItemCatalog, error: &InventoryError) -> String {
+fn error_message(items: &ItemCatalog, inventory: &Inventory, error: &InventoryError) -> String {
     match error {
         InventoryError::NotEquippable(index) => {
-            format!("{} can't be equipped", item_name(items, index))
+            format!("{} can't be equipped", item_name(items, inventory, index))
         }
         InventoryError::NoAttunement(index) => {
-            format!("{} doesn't require attunement", item_name(items, index))
+            format!(
+                "{} doesn't require attunement",
+                item_name(items, inventory, index)
+            )
         }
         InventoryError::TooManyAttuned => {
             format!("Already attuned to {MAX_ATTUNED} items, end one attunement (t) first")
@@ -840,6 +956,43 @@ fn format_cost(cost: Cost) -> String {
         CoinUnit::Pp => "pp",
     };
     format!("{} {unit}", cost.quantity)
+}
+
+fn parse_cost(text: &str) -> Result<Option<Cost>, String> {
+    let text = text.trim().to_lowercase();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let unit_start = text.trim_end_matches(char::is_alphabetic).len();
+    let (number, unit) = text.split_at(unit_start);
+    let (number, unit) = (number.trim(), if unit.is_empty() { "gp" } else { unit });
+    let unit = match unit {
+        "cp" => CoinUnit::Cp,
+        "sp" => CoinUnit::Sp,
+        "ep" => CoinUnit::Ep,
+        "gp" => CoinUnit::Gp,
+        "pp" => CoinUnit::Pp,
+        other => return Err(format!("Unknown coin '{other}', use cp, sp, ep, gp or pp")),
+    };
+    let quantity: u32 = number
+        .parse()
+        .map_err(|_| format!("Cost must look like '5 gp', not '{text}'"))?;
+    Ok(Some(Cost {
+        quantity: i64::from(quantity),
+        unit,
+    }))
+}
+
+fn parse_weight(text: &str) -> Result<Option<f32>, String> {
+    let text = text.trim().to_lowercase();
+    let number = text.trim_end_matches("lbs").trim_end_matches("lb").trim();
+    if number.is_empty() {
+        return Ok(None);
+    }
+    match number.parse::<f32>() {
+        Ok(weight) if weight.is_finite() && weight >= 0.0 => Ok(Some(weight)),
+        _ => Err(format!("Weight must be a number of pounds, not '{text}'")),
+    }
 }
 
 fn format_range(normal: u32, long: Option<u32>) -> String {

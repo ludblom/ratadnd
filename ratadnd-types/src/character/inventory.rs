@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::equipment::item::ItemBase;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct InventoryEntry {
     pub item: String,
@@ -12,9 +14,11 @@ pub struct InventoryEntry {
     pub base_item: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Inventory {
     pub entries: Vec<InventoryEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_items: Vec<ItemBase>,
 }
 
 impl Inventory {

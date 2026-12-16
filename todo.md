@@ -13,11 +13,3 @@
 - [ ] **Hit dices**
 
   Need to keep track of them and replenish them during a short/long rest.
-
-- [ ] **Adding custom items to the inventory**
-
-  Need to be able to add custom items to the inventory. This needs to be added
-  before thoughts about homebrew is reached because it is very common to pick up
-  something outside the common items when playing. Would even say it has nothing
-  to do about homebrewing. Would be enough with a header, optional description
-  and optional weight.

@@ -3,7 +3,7 @@ use std::fmt;
 use ratadnd_types::character::inventory::{Inventory, InventoryEntry};
 use ratadnd_types::equipment::armor::{ArmorCategory, ArmorStats};
 use ratadnd_types::equipment::item::BaseItem;
-use ratadnd_types::equipment::item::{Item, ItemKind};
+use ratadnd_types::equipment::item::{Cost, Item, ItemBase, ItemKind};
 
 use crate::catalog::ItemCatalog;
 use crate::equipment::armor::{base_armor, base_armor_choices, resolve_armor};
@@ -19,6 +19,8 @@ pub enum InventoryError {
     NoBaseItemChoice(String),
     InvalidBaseItem { item: String, base: String },
     ZeroQuantity,
+    MissingName,
+    DuplicateCustomItem(String),
 }
 
 impl fmt::Display for InventoryError {
@@ -38,6 +40,10 @@ impl fmt::Display for InventoryError {
                 write!(f, "already attuned to {MAX_ATTUNED} items")
             }
             InventoryError::ZeroQuantity => write!(f, "quantity must be at least 1"),
+            InventoryError::MissingName => write!(f, "a custom item needs a name"),
+            InventoryError::DuplicateCustomItem(name) => {
+                write!(f, "there is already a custom item called '{name}'")
+            }
         }
     }
 }
@@ -45,6 +51,76 @@ impl fmt::Display for InventoryError {
 impl std::error::Error for InventoryError {}
 
 pub const MAX_ATTUNED: usize = 3;
+
+pub fn item_base<'a>(
+    inventory: &'a Inventory,
+    items: &'a ItemCatalog,
+    index: &str,
+) -> Option<&'a ItemBase> {
+    match items.get(index) {
+        Some(item) => Some(&item.base),
+        None => inventory.custom_items.iter().find(|c| c.index == index),
+    }
+}
+
+pub fn add_custom_item(
+    inventory: &mut Inventory,
+    name: &str,
+    desc: &str,
+    cost: Option<Cost>,
+    weight: Option<f32>,
+) -> Result<String, InventoryError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(InventoryError::MissingName);
+    }
+    let index = custom_index(name);
+    if inventory.custom_items.iter().any(|c| c.index == index) {
+        return Err(InventoryError::DuplicateCustomItem(name.to_string()));
+    }
+    let desc = desc.trim();
+    inventory.custom_items.push(ItemBase {
+        index: index.clone(),
+        name: name.to_string(),
+        cost,
+        weight,
+        desc: if desc.is_empty() {
+            Vec::new()
+        } else {
+            vec![desc.to_string()]
+        },
+    });
+    inventory.entries.push(InventoryEntry {
+        item: index.clone(),
+        quantity: 1,
+        equipped: false,
+        attuned: false,
+        base_item: None,
+    });
+    Ok(index)
+}
+
+fn custom_index(name: &str) -> String {
+    let words: Vec<String> = name
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    format!("custom-{}", words.join("-"))
+}
+
+fn not_in_catalog(
+    inventory: &Inventory,
+    index: &str,
+    custom_error: fn(String) -> InventoryError,
+) -> InventoryError {
+    if inventory.custom_items.iter().any(|c| c.index == index) {
+        custom_error(index.to_string())
+    } else {
+        InventoryError::UnknownItem(index.to_string())
+    }
+}
 
 pub fn requires_attunement(item: &Item) -> bool {
     item.magic().is_some_and(|m| m.requires_attunement)
@@ -72,7 +148,7 @@ pub fn set_attuned(
         .ok_or_else(|| InventoryError::NotInInventory(index.to_string()))?;
     let item = items
         .get(index)
-        .ok_or_else(|| InventoryError::UnknownItem(index.to_string()))?;
+        .ok_or_else(|| not_in_catalog(inventory, index, InventoryError::NoAttunement))?;
     if attuned && !entry.attuned {
         if !requires_attunement(item) {
             return Err(InventoryError::NoAttunement(index.to_string()));
@@ -98,7 +174,7 @@ pub fn set_base_item(
     }
     let item = items
         .get(index)
-        .ok_or_else(|| InventoryError::UnknownItem(index.to_string()))?;
+        .ok_or_else(|| not_in_catalog(inventory, index, InventoryError::NoBaseItemChoice))?;
     match base_item(item) {
         None | Some(BaseItem::Fixed(_)) => {
             return Err(InventoryError::NoBaseItemChoice(index.to_string()));
@@ -152,7 +228,7 @@ pub fn add_item(
     if quantity == 0 {
         return Err(InventoryError::ZeroQuantity);
     }
-    if items.get(index).is_none() {
+    if item_base(inventory, items, index).is_none() {
         return Err(InventoryError::UnknownItem(index.to_string()));
     }
     match inventory.get_mut(index) {
@@ -182,6 +258,7 @@ pub fn remove_item(
     entry.quantity = entry.quantity.saturating_sub(quantity);
     if entry.quantity == 0 {
         inventory.entries.retain(|e| e.item != index);
+        inventory.custom_items.retain(|c| c.index != index);
     }
     Ok(())
 }
@@ -197,7 +274,7 @@ pub fn set_equipped(
     }
     let item = items
         .get(index)
-        .ok_or_else(|| InventoryError::UnknownItem(index.to_string()))?;
+        .ok_or_else(|| not_in_catalog(inventory, index, InventoryError::NotEquippable))?;
 
     if equipped {
         if !is_equippable(item) {
@@ -224,9 +301,8 @@ pub fn total_weight(inventory: &Inventory, items: &ItemCatalog) -> f32 {
         .entries
         .iter()
         .map(|e| {
-            let weight = items
-                .get(&e.item)
-                .and_then(|i| i.base.weight)
+            let weight = item_base(inventory, items, &e.item)
+                .and_then(|base| base.weight)
                 .unwrap_or(0.0);
             weight * e.quantity as f32
         })
@@ -271,6 +347,7 @@ fn armor_slot(item: &Item) -> Option<ArmorSlot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratadnd_types::character::money::CoinUnit;
 
     fn catalog() -> ItemCatalog {
         ItemCatalog::load().unwrap()
@@ -534,5 +611,82 @@ mod tests {
 
         set_base_item(&mut inv, &items, "armor-2", "half-plate-armor").unwrap();
         assert_eq!(equipped_armor(&inv, &items).0.unwrap().armor_class.base, 15);
+    }
+
+    #[test]
+    fn adding_a_custom_item() {
+        let items = catalog();
+        let mut inv = Inventory::default();
+        let cost = Cost {
+            quantity: 5,
+            unit: CoinUnit::Gp,
+        };
+        let index = add_custom_item(
+            &mut inv,
+            "  Talking rock! ",
+            "It whispers",
+            Some(cost),
+            Some(2.5),
+        )
+        .unwrap();
+        assert_eq!(index, "custom-talking-rock");
+
+        let base = item_base(&inv, &items, &index).unwrap();
+        assert_eq!(base.name, "Talking rock!");
+        assert_eq!(base.desc, vec!["It whispers".to_string()]);
+        assert_eq!(base.cost, Some(cost));
+        assert_eq!(inv.get(&index).unwrap().quantity, 1);
+
+        add_item(&mut inv, &items, &index, 1).unwrap();
+        assert_eq!(total_weight(&inv, &items), 5.0);
+    }
+
+    #[test]
+    fn custom_item_needs_a_unique_name() {
+        let mut inv = Inventory::default();
+        assert_eq!(
+            add_custom_item(&mut inv, "   ", "", None, None),
+            Err(InventoryError::MissingName)
+        );
+        add_custom_item(&mut inv, "Talking rock", "", None, None).unwrap();
+        assert_eq!(
+            add_custom_item(&mut inv, "talking ROCK", "", None, None),
+            Err(InventoryError::DuplicateCustomItem(
+                "talking ROCK".to_string()
+            ))
+        );
+        assert!(inv.custom_items[0].desc.is_empty());
+    }
+
+    #[test]
+    fn custom_items_cannot_be_equipped_or_attuned() {
+        let items = catalog();
+        let mut inv = Inventory::default();
+        let index = add_custom_item(&mut inv, "Talking rock", "", None, None).unwrap();
+        assert_eq!(
+            set_equipped(&mut inv, &items, &index, true),
+            Err(InventoryError::NotEquippable(index.clone()))
+        );
+        assert_eq!(
+            set_attuned(&mut inv, &items, &index, true),
+            Err(InventoryError::NoAttunement(index.clone()))
+        );
+    }
+
+    #[test]
+    fn removing_a_custom_item_forgets_it() {
+        let items = catalog();
+        let mut inv = Inventory::default();
+        let index = add_custom_item(&mut inv, "Talking rock", "", None, None).unwrap();
+        add_item(&mut inv, &items, &index, 1).unwrap();
+
+        remove_item(&mut inv, &index, 1).unwrap();
+        assert_eq!(inv.custom_items.len(), 1);
+        remove_item(&mut inv, &index, 1).unwrap();
+        assert!(inv.custom_items.is_empty());
+        assert_eq!(
+            add_item(&mut inv, &items, &index, 1),
+            Err(InventoryError::UnknownItem(index))
+        );
     }
 }

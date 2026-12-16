@@ -25,7 +25,7 @@ use crate::character::race::RaceSelection;
 use crate::character::skill::Skill;
 use crate::character::spellcasting::{ExpendedSlots, SpellGrant};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Character {
     pub name: String,
     pub race: RaceSelection,

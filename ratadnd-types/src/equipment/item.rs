@@ -43,7 +43,7 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ItemBase {
     pub index: String,
     pub name: String,
